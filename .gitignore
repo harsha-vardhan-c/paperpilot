@@ -1,9 +1,30 @@
+# Local secrets and configuration
 .env
-.venv/
-data/
-__pycache__/
-.pytest_cache/
-*.pyc
-reports/
+.env.*
+!.env.example
+.streamlit/secrets.toml
 
+# Python environments and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Local research data and evaluation output
+data/
+reports/
 eval/smoke.jsonl
+
+# Local editors and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
