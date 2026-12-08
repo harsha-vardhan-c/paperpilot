@@ -34,8 +34,16 @@ def sources(out):
     st.markdown(out['answer'])
     if out['status']=='citation_error':
         st.warning('Citation validation failed. Evidence is shown for manual inspection.')
+    elif out['status']=='partial':
+        st.warning('Partial answer: some claims or cells were omitted because references could not be validated.')
     elif out['status']=='cited':
-        st.caption('Source references and citation coverage checked; factual support still requires verification.')
+        st.caption('Source references checked; factual support still requires verification.')
+    if out.get('diagnostic'):
+        st.caption(out['diagnostic'])
+    if out.get('raw_response'):
+        with st.expander('Validation details — unverified model response'):
+            st.caption('Debug output only. Do not use this as a verified answer.')
+            st.text(out['raw_response'])
     a,b,c=st.columns(3)
     a.metric('Evidence passages',len(out['sources']))
     b.metric('Retrieval / preparation',f"{out['retrieval_ms']/1000:.2f}s")
@@ -124,7 +132,8 @@ else:
                 with st.spinner('Retrieving relevant passages…'):
                     out=pp.ask(q,selected,st.session_state.history,mode)
                 st.session_state.answer=out
-                st.session_state.history.extend([('user',q),('assistant',out['answer'])])
+                if out['status'] in ('cited','partial','not_found'):
+                    st.session_state.history.extend([('user',q),('assistant',out['answer'])])
             except Exception as e: fail(e)
         if b.button('Clear previous context'): st.session_state.history=[]; st.session_state.answer=None
         if st.session_state.answer:

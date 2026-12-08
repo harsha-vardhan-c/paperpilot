@@ -3,6 +3,7 @@ import os
 import httpx
 from functools import lru_cache
 from .config import settings
+from .prompts import SYSTEM, COMPARE_SYSTEM
 
 @lru_cache(maxsize=1)
 def client():
@@ -16,6 +17,7 @@ def complete(system, user, max_tokens=1400):
         r = client().post('https://api.groq.com/openai/v1/chat/completions', headers={'Authorization':f'Bearer {key}'}, json={
             'model':settings.model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],
             'max_completion_tokens':max_tokens,'temperature':0.2,
+            **({'response_format':{'type':'json_object'}} if system in (SYSTEM, COMPARE_SYSTEM) else {}),
             **({'reasoning_effort':'low'} if settings.model.startswith('openai/gpt-oss-') else {})})
         r.raise_for_status()
         text = r.json()['choices'][0]['message']['content']
