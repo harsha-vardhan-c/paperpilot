@@ -3,10 +3,10 @@ import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
-import fitz
+import pymupdf as fitz
 from .config import settings
 
-HEADING = re.compile(r'^\s*(?:\d+(?:\.\d+)*\.?\s+)?(abstract|introduction|related work|background|methods?|methodology|approach|experiments?|results|discussion|limitations|conclusions?|references|bibliography|literature cited)\s*$', re.I)
+HEADING = re.compile(r'^\s*(?:\d+(?:\.\d+)*\.?\s+)?(abstract|introduction|related work|background|methods?|methodology|approach|model architecture|pre-training bert|fine-tuning bert|training data and batching|training|machine translation|experiments?|results|discussion|limitations|conclusions?|references|bibliography|literature cited)\s*$', re.I)
 
 @dataclass(frozen=True)
 class Chunk:
@@ -33,7 +33,19 @@ def parse_pdf(data: bytes, name: str):
     with doc:
         if not doc.is_pdf or doc.needs_pass or not 0 < len(doc) <= settings.max_pages:
             raise ValueError('Use an unlocked PDF of at most 200 pages.')
-        title = clean((doc.metadata or {}).get('title') or '') or Path(name).stem
+        title = clean((doc.metadata or {}).get('title') or '')
+        if not title:
+            # Prefer a prominent first-page text block over an arXiv filename.
+            candidates = []
+            for block in doc[0].get_text('dict').get('blocks',[]):
+                spans = [s for line in block.get('lines',[]) for s in line.get('spans',[])]
+                if not spans:
+                    continue
+                size = max(s['size'] for s in spans)
+                text = clean(' '.join(s['text'] for s in spans if s['size']>=size*0.9))
+                if 3<=len(text.split())<=35 and len(text)>=15 and not re.search(r'@|arxiv:|copyright|permission|^abstract\b',text,re.I):
+                    candidates.append((size,text))
+            title = max(candidates,key=lambda x:x[0])[1] if candidates else Path(name).stem
         section = 'Front matter'
         paragraphs = []
         for pno, page in enumerate(doc, 1):

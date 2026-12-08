@@ -20,12 +20,13 @@ def rrf(rankings, constant=60):
     return sorted(scores, key=scores.get, reverse=True)
 
 class PaperStore:
-    def __init__(self):
+    def __init__(self, namespace=None):
         import chromadb
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         self.client = chromadb.PersistentClient(path=str(settings.data_dir/'chroma'))
         signature = hashlib.sha256(f'{settings.embed_model}:{settings.chunk_words}:{settings.overlap}:v1'.encode()).hexdigest()[:12]
-        self.col = self.client.get_or_create_collection('papers_'+signature, configuration={'hnsw': {'space':'cosine'}}, embedding_function=None)
+        suffix = '_'+namespace if namespace else ''
+        self.col = self.client.get_or_create_collection('papers_'+signature+suffix, configuration={'hnsw': {'space':'cosine'}}, embedding_function=None)
 
     @staticmethod
     def scope(paper_ids):
@@ -59,10 +60,13 @@ class PaperStore:
         if paper_ids == [] or self.col.count() == 0:
             return []
         q = ('Represent this sentence for searching relevant passages: ' if 'bge-' in settings.embed_model.lower() else '') + query
-        n = min(self.col.count(), max(k,20) if mode=='hybrid' else k)
+        n = min(self.col.count(), max(k,20) if mode=='hybrid' else max(k*2,k))
         res = self.col.query(query_embeddings=[embedder().encode(q, normalize_embeddings=True).tolist()], n_results=n,
             where=self.scope(paper_ids), include=['documents','metadatas','distances'])
         hits = [{'id':i,'text':t,'meta':m,'score':1-float(d)} for i,t,m,d in zip(res['ids'][0],res['documents'][0],res['metadatas'][0],res['distances'][0])]
+        # Mild penalty for front matter, except questions about authors or titles.
+        if not re.search(r'\b(author|authors|affiliation|title|institution|abstract)\b',query,re.I):
+            hits.sort(key=lambda h: h['score'] - (0.06 if h['meta']['section']=='Front matter' else 0), reverse=True)
         if mode != 'hybrid':
             return hits[:k]
         from rank_bm25 import BM25Okapi
@@ -71,6 +75,7 @@ class PaperStore:
             return []
         scores = BM25Okapi([tokens(d['text']) for d in docs]).get_scores(tokens(query))
         lexical = [docs[i]['id'] for i in sorted(range(len(docs)),key=lambda i: -scores[i]) if scores[i]>0][:20]
+        hits = [h for h in hits if h['score']>=settings.min_score]
         merged = {d['id']:d for d in docs}
         merged.update({h['id']:h for h in hits})
         return [merged[i] for i in rrf([[h['id'] for h in hits],lexical])[:k]]
