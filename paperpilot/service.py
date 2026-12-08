@@ -1,5 +1,6 @@
 """Research workflows, independent of UI and HTTP server."""
 import re
+import json
 from time import perf_counter
 from .config import settings
 from .ingest import file_id, ingest_pdf
@@ -50,7 +51,7 @@ class PaperPilot:
     def unique(hits):
         return list({h['id']:h for h in hits}.values())
 
-    def generate(self, task, hits, started, retrieval_ms, system=SYSTEM, max_tokens=1600, comparison=None):
+    def generate(self, task, hits, started, retrieval_ms, system=SYSTEM, max_tokens=1600, comparison=None, guard_results=False):
         hits = bounded_hits(hits)
         if not hits:
             return {'answer':NOT_FOUND,'sources':[],'valid_citations':[],'invalid_citations':[], 'status':'not_found','retrieval_ms':round(retrieval_ms,1),'latency_ms':round((perf_counter()-started)*1000,1)}
@@ -62,7 +63,7 @@ class PaperPilot:
             if comparison is not None:
                 answer, valid, omitted = comparison_table(raw,hits,*comparison,allow_partial=True)
             else:
-                answer, valid, omitted = structured_answer(raw,hits)
+                answer, valid, omitted = structured_answer(raw,hits,guard_results=guard_results)
             if valid:
                 status = 'partial' if omitted else 'cited'
             elif omitted:
@@ -73,7 +74,7 @@ class PaperPilot:
                 if comparison is None:
                     answer = NOT_FOUND
             if omitted and valid:
-                diagnostic = f'{omitted} claim(s) or cell(s) omitted because source references could not be validated.'
+                diagnostic = f'{omitted} claim(s) or cell(s) omitted because references or evidence could not be validated.'
         except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
             status = 'citation_error'
             diagnostic = f'Invalid response structure ({type(exc).__name__}).'
@@ -99,7 +100,7 @@ class PaperPilot:
     def summarize(self,paper_id,mode=None):
         start=perf_counter()
         hits=self.unique([h for facet in FACETS.values() for h in self.retrieve(facet,[paper_id],k=4,mode=mode)])
-        return self.generate('Return six sections with headings TL;DR, Problem, Method, Data, Results, Limitations. Include concise supported claims in each section. For unsupported sections use the missing-evidence claim with no sources.',hits,start,(perf_counter()-start)*1000,max_tokens=2200)
+        return self.generate('Return six sections with headings TL;DR, Problem, Method, Data, Results, Limitations. Include concise supported claims in each section. For quantitative results quote a complete verbatim prose sentence with the metric and value. Do not interpret flattened tables. For unsupported sections use the missing-evidence claim with no sources.',hits,start,(perf_counter()-start)*1000,max_tokens=2200,guard_results=True)
 
     def compare(self,paper_ids,aspects=None,mode=None):
         ids=list(dict.fromkeys(paper_ids or []))
@@ -112,8 +113,14 @@ class PaperPilot:
         if any(p not in papers for p in ids):
             raise ValueError('A selected paper is not in the library.')
         start=perf_counter()
-        hits=self.unique([h for aspect in aspects for pid in ids for h in self.retrieve(aspect,[pid],k=2,mode=mode)])
-        # Column labels include IDs so identically titled papers remain distinct.
-        labels='; '.join(f'{papers[p]} ({p})' for p in ids)
-        task=f'Compare these papers in this exact column order: {labels}. Use these aspects in this exact row order: {", ".join(aspects)}. Return the JSON schema from the system instructions.'
+        hits=self.unique([h for aspect in aspects for pid in ids for h in self.retrieve(FACETS.get(aspect.title(), {'datasets':FACETS['Data'],'problem and motivation':FACETS['Problem']}.get(aspect.lower(),aspect)),[pid],k=2,mode=mode)])
+        cells = []
+        for r,aspect in enumerate(aspects,1):
+            for c,pid in enumerate(ids,1):
+                allowed = [i for i,h in enumerate(hits,1) if h['meta']['paper_id']==pid]
+                cells.append({'cell_id':f'r{r}c{c}','aspect':aspect,'paper':papers[pid],
+                              'paper_id':pid,'allowed_sources':allowed})
+        task = ('Populate every requested cell ID as a key in the JSON cells object. '
+                'Use only its allowed_sources. Do not return examples or a rows array. '
+                f'Return {len(cells)} distinct cell keys.\n'+json.dumps(cells,ensure_ascii=False))
         return self.generate(task,hits,start,(perf_counter()-start)*1000,system=COMPARE_SYSTEM,max_tokens=3000,comparison=(ids,papers,aspects))

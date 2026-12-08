@@ -81,7 +81,7 @@ def test_comparison_citations_belong_to_paper():
             h=super().search(*args,**kw)[0]
             return [{**h,'id':pid,'meta':{**h['meta'],'paper_id':pid}}]
     def response(refs):
-        return json.dumps({'rows':[{'cells':[{'text':'Adam','sources':[refs[0]]},{'text':'Adam','sources':[refs[1]]}]}]})
+        return json.dumps({'cells':{'r1c1':{'text':'Adam','sources':[refs[0]]},'r1c2':{'text':'Adam','sources':[refs[1]]}}})
     pp=PaperPilot(Store(),lambda *a,**kw:response([1,2]))
     out=pp.compare(['a','b'],['method'])
     assert out['status']=='cited' and out['valid_citations']==[1,2] and '| method | Adam [1] | Adam [2] |' in out['answer']
@@ -116,7 +116,7 @@ def test_structured_missing():
 def test_comparison_partial_only_keeps_valid_cell():
     from paperpilot.prompts import comparison_table
     hits=[{'meta':{'paper_id':'a'}},{'meta':{'paper_id':'b'}}]
-    raw=json.dumps({'rows':[{'cells':[{'text':'Good','sources':[1]},{'text':'Wrong paper','sources':[1]}]}]})
+    raw=json.dumps({'cells':{'r1c1':{'text':'Good','sources':[1]},'r1c2':{'text':'Wrong paper','sources':[1]}}})
     table,used,omitted=comparison_table(raw,hits,['a','b'],{'a':'A','b':'B'},['method'],allow_partial=True)
     assert used==[1] and omitted==1 and 'Wrong paper' not in table
 
@@ -137,3 +137,27 @@ def test_provider_requests_json(monkeypatch):
         llm.complete(system,'question')
     assert all(c['response_format']=={'type':'json_object'} for c in calls[:2])
     assert 'response_format' not in calls[2]
+
+
+def test_comparison_copied_example_rejected():
+    from paperpilot.prompts import comparison_table
+    import pytest
+    raw='{"rows":[{"cells":[{"text":"supported finding","sources":[1,2]},{"text":"Not stated in retrieved evidence.","sources":[]}]}]}'
+    with pytest.raises((ValueError,KeyError)):
+        comparison_table(raw,[{'meta':{'paper_id':'a'}},{'meta':{'paper_id':'b'}}],['a','b'],{'a':'A','b':'B'},['method','datasets','results','limitations'],allow_partial=True)
+
+def test_comparison_multiple_aspects_and_missing_cell():
+    from paperpilot.prompts import comparison_table
+    hits=[{'meta':{'paper_id':'a'}},{'meta':{'paper_id':'b'}}]
+    cells={f'r{r}c{c}':{'text':f'Finding {r} for paper {c}','sources':[c]} for r in range(1,5) for c in (1,2)}
+    cells.pop('r4c2')
+    table,used,omitted=comparison_table(json.dumps({'cells':cells}),hits,['a','b'],{'a':'A','b':'B'},['method','datasets','results','limitations'],allow_partial=True)
+    assert len(table.splitlines())==6 and used==[1,2] and omitted==1
+
+def test_numeric_results_guard():
+    from paperpilot.prompts import safe_numeric_result
+    prose='The large model achieves a BLEU score of 28.4 on translation.'
+    hits=[{'text':prose+' MNLI QNLI SST-2 84.6 83.4 90.5 93.5'}]
+    assert safe_numeric_result(prose,[1],hits)
+    assert not safe_numeric_result('BERTBASE achieves 90.5/93.5 on SST-2.',[1],hits)
+    assert not safe_numeric_result('The large model achieves a BLEU score of 41.0 on translation.',[1],hits)
