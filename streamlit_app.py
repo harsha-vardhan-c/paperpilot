@@ -1,15 +1,17 @@
 import streamlit as st
 import json
+from uuid import uuid4
+from paperpilot.store import PaperStore
 from pathlib import Path
 from paperpilot.service import PaperPilot
 from paperpilot.config import settings
 
 st.set_page_config(page_title='PaperPilot | Research intelligence',layout='wide')
 st.markdown('''<style>.block-container{max-width:1250px;padding-top:2rem} [data-testid="stMetric"]{border:1px solid #cbd5e133;padding:14px;border-radius:10px} h1{letter-spacing:-.035em}</style>''',unsafe_allow_html=True)
-@st.cache_resource
-def engine():
-    return PaperPilot()
-pp=engine()
+if 'paperpilot_engine' not in st.session_state:
+    namespace=uuid4().hex
+    st.session_state.paperpilot_engine=PaperPilot(store=PaperStore(namespace=namespace),data_dir=settings.data_dir/'sessions'/namespace)
+pp=st.session_state.paperpilot_engine
 for key,default in [('history',[]),('answer',None),('brief',None),('comparison',None)]:
     st.session_state.setdefault(key,default)
 
@@ -19,7 +21,7 @@ with st.sidebar:
     page=st.radio('Workspace',['Library','Paper brief','Evidence explorer','Compare papers','Evaluation'],label_visibility='collapsed')
     st.divider()
     mode=st.selectbox('Retrieval strategy',['vector','hybrid'],index=1 if settings.retrieval_mode=='hybrid' else 0)
-    st.caption('Local embeddings. Cloud generation. Retrieved passages leave this machine when you generate an answer.')
+    st.caption('Embeddings run on the app server. Retrieved passages are sent to Groq. Your library is isolated to this browser session; reconnecting may require uploading again. Use public papers only.')
 
 papers=pp.store.list_papers()
 labels={p['paper_id']:p['title'] for p in papers}
@@ -33,7 +35,7 @@ def sources(out):
     if out['status']=='citation_error':
         st.warning('Citation validation failed. Evidence is shown for manual inspection.')
     elif out['status']=='cited':
-        st.caption('Source numbers checked; factual support still requires verification.')
+        st.caption('Source references and citation coverage checked; factual support still requires verification.')
     a,b,c=st.columns(3)
     a.metric('Evidence passages',len(out['sources']))
     b.metric('Retrieval / preparation',f"{out['retrieval_ms']/1000:.2f}s")
@@ -44,7 +46,7 @@ def sources(out):
             st.text(h['text'])
             if h.get('score') is not None:
                 st.caption(f"Cosine similarity: {h['score']:.3f}")
-            f=settings.data_dir/'papers'/f"{m['paper_id']}.pdf"
+            f=pp.data_dir/'papers'/f"{m['paper_id']}.pdf"
             if f.exists():
                 st.download_button('Open source PDF (download)',f.read_bytes(),file_name=f"{m['paper_id']}.pdf",mime='application/pdf',key=f'{page}-{i}-{m["paper_id"]}')
     st.download_button('Export result',out['answer']+'\n\nSources:\n'+'\n'.join(f"[{i}] {h['meta']['title']} — PDF page {h['meta']['page']} — {h['text']}" for i,h in enumerate(out['sources'],1)),file_name='paperpilot-result.md')
@@ -55,7 +57,7 @@ def fail(e):
 if page=='Library':
     st.title('Your research library')
     st.write('Build a collection of research papers, then investigate the evidence.')
-    a,b,c=st.columns(3); a.metric('Indexed papers',len(papers)); b.metric('Searchable passages',sum(p['chunks'] for p in papers)); c.metric('Workspace','Local')
+    a,b,c=st.columns(3); a.metric('Indexed papers',len(papers)); b.metric('Searchable passages',sum(p['chunks'] for p in papers)); c.metric('Workspace','Session')
     uploads=st.file_uploader('Add research papers',type=['pdf'],accept_multiple_files=True,help='Text-based PDFs, up to 25 MB and 200 pages each.')
     if st.button('Index selected PDFs',type='primary',disabled=not uploads):
         for f in uploads:
@@ -70,7 +72,7 @@ if page=='Library':
     for p in papers:
         with st.container(border=True):
             a,b=st.columns([4,1]); a.subheader(p['title']); a.caption(f"{p['chunks']} passages · {p['paper_id'][:8]}")
-            f=settings.data_dir/'papers'/f"{p['paper_id']}.pdf"
+            f=pp.data_dir/'papers'/f"{p['paper_id']}.pdf"
             if f.exists(): a.download_button('View PDF file',f.read_bytes(),file_name=f"{p['paper_id']}.pdf",key='pdf'+p['paper_id'])
             if b.button('Remove',key='delete'+p['paper_id']):
                 pp.delete_paper(p['paper_id'])
@@ -81,7 +83,7 @@ elif page=='Evaluation':
     st.title('Retrieval evaluation')
     st.write('Inspect evidence independently of the LLM. Run the benchmark from the terminal to measure hit@k, MRR, answer correctness and refusal behavior.')
     st.code('python -m eval.run_eval --golden eval/golden.jsonl --mode vector\npython -m eval.run_eval --golden eval/golden.jsonl --mode hybrid',language='bash')
-    st.caption('No fabricated benchmark results. Create or review the labeled question set before publishing metrics.')
+    st.caption('Terminal benchmark uses its own local library. This session offers retrieval-only inspection. No fabricated benchmark results.')
     reports=[]
     for f in sorted(Path('reports').glob('*.json')):
         try: reports.append(json.loads(f.read_text()))

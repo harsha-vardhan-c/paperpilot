@@ -34,12 +34,12 @@ Respect each paper's usage terms. Use text-based PDFs. Index first in Library, t
 
 ## Design and tradeoffs
 - Strict 220-word chunk cap and 40-word overlap, constrained to a PDF page and detected section. No cross-page citation ambiguity, but evidence spanning pages can be missed.
-- Hybrid search uses BM25 + RRF; cosine threshold is used only in vector mode. Threshold is provisional and should be calibrated.
+- Hybrid search uses BM25 + RRF; low-cosine vector candidates are filtered, while lexical candidates may still enter through BM25. The threshold and front-matter penalty are provisional and should be calibrated.
 - One generation call for each summary or comparison rather than multiple sequential LLM calls. Per-paper retrieval helps balance evidence. Missing information may still be missed by retrieval.
-- Numeric citation validation prevents publishing answers with missing or invalid reference IDs; it does not establish semantic support or that every claim/cell is cited.
+- Internal S-prefixed source IDs avoid confusion with paper bibliography references. Ordinary answers require line-level citation coverage; comparison JSON checks dimensions and citation ownership before rendering Markdown. These structural checks do not establish semantic entailment or factual correctness.
 - Query rewriting only for likely follow-ups. No autonomous multi-step agent.
 - Local embeddings, remote generation: selected document passages are sent to Groq. Do not upload confidential data without permission.
-- No OCR or robust table/equation extraction; layout and section detection are heuristics. No authentication, per-user storage, durable rate limiting, or spend cap. Use locally. Before public deployment add isolation, auth, quotas and review licenses, including PyMuPDF's AGPL/commercial terms. No claim of production readiness.
+- No OCR or robust table/equation extraction; title and section detection are heuristics. Streamlit uses a random session-specific collection and PDF directory; reopening a session can require reuploading, and server files can remain after a session ends. The optional local API still uses the default shared library. Keep cloud testing private with public PDFs: no durable rate limiting, authentication in the app itself, retention cleanup or spend cap. Before public deployment review these limits and licenses, including PyMuPDF's AGPL/commercial terms. No claim of production readiness.
 - Docker configuration and CI provided but not executed here. First model download and cloud access are required for full integration.
 
 ## Project structure
@@ -47,3 +47,6 @@ Respect each paper's usage terms. Use text-based PDFs. Index first in Library, t
 
 ### Optional synthetic smoke corpus
 Run `python -m eval.make_smoke_corpus`, upload the three generated PDFs from `data/synthetic/`, and run `python -m eval.run_eval --golden eval/smoke.jsonl`. These fictional documents and nine questions are for pipeline smoke checks only, not portfolio quality metrics. For real results, use the five genuine papers and a manually reviewed golden set. Running this generator again creates a new PDF hash and new IDs; upload the newly generated files.
+
+## Private cloud testing
+Deploy `streamlit_app.py` with Python 3.11 and set `GROQ_API_KEY` in Streamlit Secrets. Use only public research PDFs; do not upload personal or confidential documents. The app server embeds locally and sends retrieved excerpts to Groq. The session library is separate from the terminal benchmark library. No live accuracy benchmark has been published.
