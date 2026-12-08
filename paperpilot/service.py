@@ -4,7 +4,7 @@ from time import perf_counter
 from .config import settings
 from .ingest import file_id, ingest_pdf
 from .prompts import (SYSTEM, FACETS, NOT_FOUND, MISSING, COMPARE_SYSTEM, format_context,
-                      parse_citations, bounded_hits, check_coverage, display_citations, comparison_table)
+                      bounded_hits, comparison_table, structured_answer)
 from .llm import complete
 from .store import PaperStore
 
@@ -56,22 +56,30 @@ class PaperPilot:
             return {'answer':NOT_FOUND,'sources':[],'valid_citations':[],'invalid_citations':[], 'status':'not_found','retrieval_ms':round(retrieval_ms,1),'latency_ms':round((perf_counter()-started)*1000,1)}
         raw = self.llm(system, f'EVIDENCE:\n{format_context(hits)}\n\nTASK:\n{task}',max_tokens=max_tokens)
         valid, invalid = [], []
-        answer = raw
-        if comparison is not None:
-            try:
-                answer, valid = comparison_table(raw,hits,*comparison)
-                status = 'cited' if valid else 'not_found'
-            except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        diagnostic = ''
+        omitted = 0
+        try:
+            if comparison is not None:
+                answer, valid, omitted = comparison_table(raw,hits,*comparison,allow_partial=True)
+            else:
+                answer, valid, omitted = structured_answer(raw,hits)
+            if valid:
+                status = 'partial' if omitted else 'cited'
+            elif omitted:
                 status = 'citation_error'
-        elif raw.strip()==NOT_FOUND:
-            status = 'not_found'
-        else:
-            valid, invalid = parse_citations(raw,hits)
-            status = 'cited' if valid and not invalid and check_coverage(raw) else 'citation_error'
-            answer = display_citations(raw)
+                diagnostic = 'No factual claim or comparison cell had valid references.'
+            else:
+                status = 'not_found'
+                if comparison is None:
+                    answer = NOT_FOUND
+            if omitted and valid:
+                diagnostic = f'{omitted} claim(s) or cell(s) omitted because source references could not be validated.'
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            status = 'citation_error'
+            diagnostic = f'Invalid response structure ({type(exc).__name__}).'
         if status=='citation_error':
-            answer = 'The model did not produce valid or complete source references. Rephrase the question or inspect the evidence.'
-        return {'answer':answer,'sources':hits,'valid_citations':valid,'invalid_citations':invalid,'status':status,'retrieval_ms':round(retrieval_ms,1),'latency_ms':round((perf_counter()-started)*1000,1)}
+            answer = 'The model did not produce a valid cited answer. Inspect the evidence and validation details.'
+        return {'answer':answer,'sources':hits,'valid_citations':valid,'invalid_citations':invalid,'status':status,'diagnostic':diagnostic,'raw_response':raw if status in ('partial','citation_error') else '', 'retrieval_ms':round(retrieval_ms,1),'latency_ms':round((perf_counter()-started)*1000,1)}
 
     def ask(self,question,paper_ids=None,history=None,mode=None):
         if not question.strip():
@@ -91,7 +99,7 @@ class PaperPilot:
     def summarize(self,paper_id,mode=None):
         start=perf_counter()
         hits=self.unique([h for facet in FACETS.values() for h in self.retrieve(facet,[paper_id],k=4,mode=mode)])
-        return self.generate('Write a short TL;DR and Markdown # headings for Problem, Method, Data, Results, Limitations. Put each factual claim on its own cited line. For missing facets write exactly: Not stated in retrieved evidence.',hits,start,(perf_counter()-start)*1000,max_tokens=2200)
+        return self.generate('Return six sections with headings TL;DR, Problem, Method, Data, Results, Limitations. Include concise supported claims in each section. For unsupported sections use the missing-evidence claim with no sources.',hits,start,(perf_counter()-start)*1000,max_tokens=2200)
 
     def compare(self,paper_ids,aspects=None,mode=None):
         ids=list(dict.fromkeys(paper_ids or []))

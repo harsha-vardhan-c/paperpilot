@@ -1,4 +1,5 @@
 import pymupdf as fitz
+import json
 from paperpilot.ingest import chunk,clean,ingest_pdf
 from paperpilot.prompts import parse_citations,NOT_FOUND
 from paperpilot.store import rrf
@@ -21,20 +22,23 @@ def test_real_pdf_ingestion():
 def test_citations(): assert parse_citations('A [S1] B [S2][S9]',[{},{}])==([1,2],[9])
 def test_rrf(): assert rrf([['a','b'],['b','c']])[0]=='b'
 def test_metrics(): assert metrics([1,2,None])=={'hit_rate':2/3,'mrr':.5}
+def response(text='Adam',refs=None):
+    return json.dumps({'sections':[{'heading':'','claims':[{'text':text,'sources':[1] if refs is None else refs}]}]})
+
 class FakeStore:
     def search(self,*args,**kw):
         if kw.get('paper_ids')==[]: return []
         return [{'id':'x','text':'The optimizer was Adam.','meta':{'title':'T','section':'Method','page':2,'paper_id':'id'},'score':.8}]
 def test_cited_answer():
-    pp=PaperPilot(FakeStore(),lambda *a,**kw:'Adam [S1]'); assert pp.ask('Which optimizer?')['status']=='cited'
+    pp=PaperPilot(FakeStore(),lambda *a,**kw:response()); assert pp.ask('Which optimizer?')['status']=='cited'
 def test_no_evidence():
     pp=PaperPilot(FakeStore(),lambda *a,**kw: (_ for _ in ()).throw(AssertionError('No LLM call expected'))); assert pp.ask('Question',[])['answer']==NOT_FOUND
 def test_invalid_reference():
-    pp=PaperPilot(FakeStore(),lambda *a,**kw:'Adam [S9]'); assert pp.ask('Which optimizer?')['status']=='citation_error'
+    pp=PaperPilot(FakeStore(),lambda *a,**kw:response(refs=[9])); assert pp.ask('Which optimizer?')['status']=='citation_error'
 
 def test_brief_one_generation_call():
     calls=[]
-    def llm(*a,**kw): calls.append(a); return 'Method [S1]'
+    def llm(*a,**kw): calls.append(a); return response('Method')
     out=PaperPilot(FakeStore(),llm).summarize('id')
     assert len(calls)==1 and out['status']=='cited'
 
@@ -49,20 +53,23 @@ def test_compare_scopes_each_paper():
 
 
 def test_uncited_statement_rejected():
-    pp=PaperPilot(FakeStore(),lambda *a,**kw:'Adam [S1]\nUncited factual statement.')
-    assert pp.ask('Question')['status']=='citation_error'
+    raw=json.dumps({'sections':[{'heading':'Method','claims':[{'text':'Adam','sources':[1]},{'text':'Uncited factual statement.','sources':[]}]}]})
+    pp=PaperPilot(FakeStore(),lambda *a,**kw:raw)
+    out=pp.ask('Question')
+    assert out['status']=='partial' and 'Adam [1]' in out['answer'] and 'Uncited factual statement' not in out['answer']
+    assert out['raw_response']==raw
 
 def test_paper_reference_not_confused_with_evidence_id():
     pp=PaperPilot(FakeStore(),lambda *a,**kw:'Adam [1]')
     assert pp.ask('Question')['status']=='citation_error'
 
 def test_abstention_with_irrelevant_hits():
-    pp=PaperPilot(FakeStore(),lambda *a,**kw:NOT_FOUND)
+    pp=PaperPilot(FakeStore(),lambda *a,**kw:'{"sections":[]}')
     assert pp.ask('Population?')['status']=='not_found'
 
 def test_display_citation_format():
-    pp=PaperPilot(FakeStore(),lambda *a,**kw:'Adam [S1]')
-    assert pp.ask('Optimizer?')['answer']=='Adam [1]'
+    pp=PaperPilot(FakeStore(),lambda *a,**kw:response())
+    assert pp.ask('Optimizer?')['answer']=='- Adam [1]'
 
 def test_comparison_citations_belong_to_paper():
     import json
@@ -94,3 +101,39 @@ def test_session_pdf_paths(tmp_path):
     p1=PaperPilot(FakeStore(),data_dir=tmp_path/'one')
     p2=PaperPilot(FakeStore(),data_dir=tmp_path/'two')
     assert p1.data_dir!=p2.data_dir
+
+
+def test_structured_answer_rejects_wrong_source():
+    pp=PaperPilot(FakeStore(),lambda *a,**kw:response(refs=[99]))
+    out=pp.ask('Question')
+    assert out['status']=='citation_error' and out['diagnostic']
+
+def test_structured_missing():
+    from paperpilot.prompts import MISSING
+    pp=PaperPilot(FakeStore(),lambda *a,**kw:response(MISSING,[]))
+    assert pp.ask('Question')['status']=='not_found'
+
+def test_comparison_partial_only_keeps_valid_cell():
+    from paperpilot.prompts import comparison_table
+    hits=[{'meta':{'paper_id':'a'}},{'meta':{'paper_id':'b'}}]
+    raw=json.dumps({'rows':[{'cells':[{'text':'Good','sources':[1]},{'text':'Wrong paper','sources':[1]}]}]})
+    table,used,omitted=comparison_table(raw,hits,['a','b'],{'a':'A','b':'B'},['method'],allow_partial=True)
+    assert used==[1] and omitted==1 and 'Wrong paper' not in table
+
+def test_provider_requests_json(monkeypatch):
+    from paperpilot import llm
+    from paperpilot.prompts import SYSTEM,COMPARE_SYSTEM
+    calls=[]
+    class Reply:
+        def raise_for_status(self): pass
+        def json(self): return {'choices':[{'message':{'content':'{}'}}]}
+    class Client:
+        def post(self,*args,**kwargs):
+            calls.append(kwargs['json'])
+            return Reply()
+    monkeypatch.setenv('GROQ_API_KEY','fake-test-key')
+    monkeypatch.setattr(llm,'client',lambda:Client())
+    for system in (SYSTEM,COMPARE_SYSTEM,'rewrite query'):
+        llm.complete(system,'question')
+    assert all(c['response_format']=={'type':'json_object'} for c in calls[:2])
+    assert 'response_format' not in calls[2]
